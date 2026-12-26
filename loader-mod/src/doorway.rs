@@ -112,14 +112,18 @@ impl Doorway {
     }
 }
 
-fn player_distance(host: &Host, place: [f32; 3]) -> Option<f32> {
+fn player_position(host: &Host) -> Option<[f32; 3]> {
     let natives = host.natives();
     // SAFETY: the script thread; the first takes nothing, the other the entity it returns, a 16-byte handle, and a flag.
     let [xy, z] = unsafe {
         let [low, high] = natives.call::<2>(PLAYER_PED_ID, &[])?;
         natives.call::<2>(GET_ENTITY_COORDS, &[low, high, 1])?
     };
-    let at = [xy as u32, (xy >> 32) as u32, z as u32].map(f32::from_bits);
+    Some([xy as u32, (xy >> 32) as u32, z as u32].map(f32::from_bits))
+}
+
+fn player_distance(host: &Host, place: [f32; 3]) -> Option<f32> {
+    let at = player_position(host)?;
     Some(at.iter().zip(place).map(|(a, b)| (a - b) * (a - b)).sum::<f32>().sqrt())
 }
 

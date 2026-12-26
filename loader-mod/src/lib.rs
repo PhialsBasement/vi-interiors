@@ -3,9 +3,14 @@
 //! - The archive signature check always passes, so archives we built are accepted. Their tables are
 //!   plain, which the game supports itself, so its cipher stays as it is and stock archives load as before.
 //! - The game makes room for more models than its gameconfig says: its own nearly fill that, and houses bring some 150 each.
+//!   So it does for models that show at some hours only, of which a city has hundreds of lit windows.
 //! - Just before the game reads its own pack list, the pack of each interior in the mod's folder ([`interior`]) goes through the game's own
 //!   add-pack function.
 //! - It opens the doorway of the building that an interior is in ([`doorway`]).
+//! - Nobody is killed for leaving Leonida ([`story::LEAVING_MAP_RULE`]).
+//! - With a `water.json`, the sea keeps clear of a land that a pack adds ([`water`]).
+//! - Cars can drive on roads that a pack adds ([`roads`]).
+//! - With the story pack in the game's `pack` folder, story mode starts that pack's script instead of the game's ([`story`]).
 //!
 //! In the world it logs whether the game registered each pack's interior.
 
@@ -18,6 +23,9 @@ use pengvin_mod::{Host, LogLevel, NativeMod, declare_mod};
 
 mod doorway;
 mod interior;
+mod roads;
+mod story;
+mod water;
 
 use doorway::Doorway;
 use interior::Interior;
@@ -31,6 +39,10 @@ const MODEL_LIMIT_LOOKUP: usize = 0x227_B557;
 const MODEL_LIMIT_LOOKUP_BYTES: [u8; 5] = [0xE8, 0xE4, 0x39, 0xE5, 0x02];
 /// gameconfig says 172,000, and the stock game takes some 168,000.
 const MODEL_LIMIT: u32 = 200_000;
+/// The same for models that show at some hours only. The stock game has few, and stops itself when there is no room (0x145248F91).
+const TIMED_MODEL_LIMIT_LOOKUP: usize = 0x5AB_BE40;
+const TIMED_MODEL_LIMIT_LOOKUP_BYTES: [u8; 5] = [0xE8, 0xFB, 0x30, 0x61, 0xFF];
+const TIMED_MODEL_LIMIT: u32 = 2_000;
 
 /// Reads the pack list; its argument is the pack manager.
 const READ_PACK_LIST: usize = 0x1E1_9350;
@@ -80,6 +92,11 @@ fn give_number(number: u32) -> [u8; 5] {
     [0xB8, a, b, c, d]
 }
 
+/// A pack's path as the game knows it.
+fn pack_path(pack: &str) -> CString {
+    CString::new(format!("G:/pack/{pack}")).expect("the names of packs are checked as they are read")
+}
+
 /// Runs before the game reads its pack list, on the game's own thread.
 unsafe extern "C" fn add_packs(_user: usize, regs: *mut Regs) {
     let Some(host) = HOST.get() else { return };
@@ -88,6 +105,9 @@ unsafe extern "C" fn add_packs(_user: usize, regs: *mut Regs) {
     for path in PACK_PATHS.get().into_iter().flatten() {
         // SAFETY: rcx is the pack manager the hooked function was called with; the path outlives the call.
         let added = unsafe { add_pack((*regs).rcx, path.as_ptr(), PACK_FOLDER, 0, 0, 0) } != 0;
+        if added {
+            water::pack_added(path);
+        }
         let result = if added { "added" } else { "not added (already added, or no setup2.xml there)" };
         host.log(LogLevel::Info, &format!("pack {}: {result}", path.to_string_lossy()));
     }
@@ -136,13 +156,27 @@ impl NativeMod for AddonPacks {
         for problem in wrong {
             host.log(LogLevel::Warn, &problem);
         }
-        let _ = PACK_PATHS.set(interiors.iter().map(Interior::path).collect());
+        let mut paths: Vec<CString> = interiors.iter().map(Interior::path).collect();
+        paths.extend([story::NAME, story::MAP].map(pack_path));
+        let _ = PACK_PATHS.set(paths);
+        match water::read(host.mod_dir()) {
+            Ok(Some(water)) => water::keep(water),
+            Ok(None) => {}
+            Err(problem) => host.log(LogLevel::Warn, &problem),
+        }
         let (base, hooks) = (host.title_base(), host.hooks());
         // SAFETY: whole instructions of build 1.0.2.1, compared with the bytes given before anything is written.
         let staged = unsafe {
             hooks.stage_patch(base + SIGNATURE_CHECK, &SIGNATURE_CHECK_BYTES, &RETURN_ONE)
                 && hooks.stage_patch(base + MODEL_LIMIT_LOOKUP, &MODEL_LIMIT_LOOKUP_BYTES, &give_number(MODEL_LIMIT))
+                && hooks.stage_patch(base + TIMED_MODEL_LIMIT_LOOKUP, &TIMED_MODEL_LIMIT_LOOKUP_BYTES, &give_number(TIMED_MODEL_LIMIT))
+                && hooks.stage_patch(base + story::LEAVING_MAP_RULE, &story::LEAVING_MAP_RULE_BYTES, &story::RETURN)
                 && hooks.stage_entry(base + READ_PACK_LIST, &READ_PACK_LIST_BYTES, Some(add_packs), None, 0, None)
+                && hooks.stage_call(base + roads::FIND_ROAD_CALL, base + roads::FIND_ROAD, Some(roads::hide_new_tiles), None, 0, None, false)
+                && hooks.stage_call(base + water::PREPARE_CALL, base + water::PREPARE, Some(water::change), None, 0, None, false)
+                && hooks.stage_call(
+                    base + story::CHOOSE_SCRIPT_CALL, base + story::CHOOSE_SCRIPT, None, Some(story::choose_ours), 0, None, false,
+                )
         };
         if !staged {
             return Err("not game build 1.0.2.1, or another mod changed the same code".into());
@@ -155,6 +189,7 @@ impl NativeMod for AddonPacks {
     }
 
     fn tick(&self, _frame: u32, _dt: f64, player_ready: bool) {
+        story::report(&self.host);
         if !player_ready {
             return;
         }

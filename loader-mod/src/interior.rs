@@ -104,17 +104,23 @@ pub struct Interior {
 impl Interior {
     /// The pack's path as the game knows it.
     pub fn path(&self) -> CString {
-        CString::new(format!("G:/pack/{}", self.pack)).expect("`parse` lets no zero through")
+        crate::pack_path(&self.pack)
     }
+}
+
+/// The name goes in a path, so it must not lead out of the folder.
+pub fn check_pack_name(name: &str) -> Result<(), String> {
+    let plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_';
+    if name.is_empty() || name.len() > 64 || !name.chars().all(plain) {
+        return Err("the pack's name can have a to z, 0 to 9 and _".into());
+    }
+    Ok(())
 }
 
 /// An interior from the text of its file, or what is wrong with it.
 fn parse(text: &str) -> Result<Interior, String> {
     let interior: Interior = serde_json::from_str(text).map_err(|error| error.to_string())?;
-    let plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_';
-    if interior.pack.is_empty() || interior.pack.len() > 64 || !interior.pack.chars().all(plain) {
-        return Err("the pack's name can have a to z, 0 to 9 and _".into());
-    }
+    check_pack_name(&interior.pack)?;
     let building = interior.building.as_ref();
     let props = building.into_iter().flat_map(|building| &building.hidden).flat_map(|prop| &prop.position);
     let places = interior.inside.iter().chain(building.into_iter().flat_map(|building| &building.position)).chain(props);
@@ -124,12 +130,13 @@ fn parse(text: &str) -> Result<Interior, String> {
     Ok(interior)
 }
 
-fn read(path: &Path) -> Result<Interior, String> {
+/// The text of a file that is not too large.
+pub fn read_text(path: &Path) -> Result<String, String> {
     let size = std::fs::metadata(path).map_err(|error| error.to_string())?.len();
     if size > MOST_BYTES {
         return Err(format!("{size} bytes is too large"));
     }
-    parse(&std::fs::read_to_string(path).map_err(|error| error.to_string())?)
+    std::fs::read_to_string(path).map_err(|error| error.to_string())
 }
 
 /// Every interior in the mod's folder, by file name, and what is wrong with the files left out.
@@ -144,7 +151,7 @@ pub fn read_all(mod_dir: &str) -> (Vec<Interior>, Vec<String>) {
     paths.sort();
     let (mut interiors, mut wrong): (Vec<Interior>, Vec<String>) = (Vec::new(), Vec::new());
     for path in paths.into_iter().take(MOST_INTERIORS) {
-        match read(&path) {
+        match read_text(&path).and_then(|text| parse(&text)) {
             Ok(interior) if interiors.iter().any(|other| other.pack == interior.pack) => {
                 wrong.push(format!("{}: {} is there already", path.display(), interior.pack));
             }

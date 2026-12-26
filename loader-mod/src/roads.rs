@@ -6,12 +6,14 @@
 
 use pengvin_mod::hooks::Regs;
 
+use crate::graph;
+
 /// The only call of the lookup. Its second argument is the number of the road's tile.
 pub const FIND_ROAD_CALL: usize = 0x39_4258;
 pub const FIND_ROAD: usize = 0x35E_DAA0;
 
 /// Tiles of 512 m, 60 to a row from west to east, the rows from south to north. This is the last with roads of the game's own.
-const LAST_STOCK_TILE: u32 = 3625;
+pub const LAST_STOCK_TILE: u32 = 3625;
 /// A tile that cannot be: there are 4,800.
 const NO_TILE: u32 = 0xFFFF;
 
@@ -19,8 +21,11 @@ fn tile_in_graph(tile: u32) -> u32 {
     if tile > LAST_STOCK_TILE { NO_TILE } else { tile }
 }
 
-/// Runs before the lookup.
+/// Runs before the lookup. With the pack's roads in the graph there is nothing to hide.
 pub unsafe extern "C" fn hide_new_tiles(_user: usize, regs: *mut Regs) {
+    if graph::is_in_place() {
+        return;
+    }
     // SAFETY: the hook passes the registers of the call, and takes them back.
     let regs = unsafe { &mut *regs };
     regs.rdx = u64::from(tile_in_graph(regs.rdx as u32));

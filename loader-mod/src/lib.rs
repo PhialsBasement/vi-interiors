@@ -9,20 +9,26 @@
 //! - It opens the doorway of the building that an interior is in ([`doorway`]).
 //! - Nobody is killed for leaving Leonida ([`story::LEAVING_MAP_RULE`]).
 //! - With a `water.json`, the sea keeps clear of a land that a pack adds ([`water`]).
-//! - Cars can drive on roads that a pack adds ([`roads`]).
+//! - Cars can drive on roads that a pack adds ([`roads`]), with a `junctions.json` its traffic lights work ([`junctions`]), and
+//!   with a `graph.json` the police find their way there ([`graph`]).
+//! - With a `navmesh.json`, people can walk on land that a pack adds ([`navmesh`]).
 //! - With the story pack in the game's `pack` folder, story mode starts that pack's script instead of the game's ([`story`]).
 //!
 //! In the world it logs whether the game registered each pack's interior.
 
 use std::ffi::{CString, c_char};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock, PoisonError};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use pengvin_mod::hooks::Regs;
 use pengvin_mod::{Host, LogLevel, NativeMod, declare_mod};
 
 mod doorway;
+mod files;
+mod graph;
 mod interior;
+mod junctions;
+mod navmesh;
 mod roads;
 mod story;
 mod water;
@@ -79,6 +85,8 @@ const REPORTS: u32 = 3;
 static HOST: OnceLock<Host> = OnceLock::new();
 /// The packs to add, as the game knows their paths.
 static PACK_PATHS: OnceLock<Vec<CString>> = OnceLock::new();
+/// Those that it took.
+static ADDED: Mutex<Vec<CString>> = Mutex::new(Vec::new());
 
 struct AddonPacks {
     host: Host,
@@ -97,6 +105,11 @@ fn pack_path(pack: &str) -> CString {
     CString::new(format!("G:/pack/{pack}")).expect("the names of packs are checked as they are read")
 }
 
+/// Whether the game took a pack.
+fn is_added(pack: &str) -> bool {
+    ADDED.lock().unwrap_or_else(PoisonError::into_inner).contains(&pack_path(pack))
+}
+
 /// Runs before the game reads its pack list, on the game's own thread.
 unsafe extern "C" fn add_packs(_user: usize, regs: *mut Regs) {
     let Some(host) = HOST.get() else { return };
@@ -107,6 +120,7 @@ unsafe extern "C" fn add_packs(_user: usize, regs: *mut Regs) {
         let added = unsafe { add_pack((*regs).rcx, path.as_ptr(), PACK_FOLDER, 0, 0, 0) } != 0;
         if added {
             water::pack_added(path);
+            ADDED.lock().unwrap_or_else(PoisonError::into_inner).push(path.clone());
         }
         let result = if added { "added" } else { "not added (already added, or no setup2.xml there)" };
         host.log(LogLevel::Info, &format!("pack {}: {result}", path.to_string_lossy()));
@@ -164,6 +178,14 @@ impl NativeMod for AddonPacks {
             Ok(None) => {}
             Err(problem) => host.log(LogLevel::Warn, &problem),
         }
+        match junctions::read(host.mod_dir()) {
+            Ok(Some(file)) => junctions::keep(file),
+            Ok(None) => {}
+            Err(problem) => host.log(LogLevel::Warn, &problem),
+        }
+        for problem in [graph::read(host.mod_dir()), navmesh::read(host.mod_dir())].into_iter().filter_map(Result::err) {
+            host.log(LogLevel::Warn, &problem);
+        }
         let (base, hooks) = (host.title_base(), host.hooks());
         // SAFETY: whole instructions of build 1.0.2.1, compared with the bytes given before anything is written.
         let staged = unsafe {
@@ -173,6 +195,9 @@ impl NativeMod for AddonPacks {
                 && hooks.stage_patch(base + story::LEAVING_MAP_RULE, &story::LEAVING_MAP_RULE_BYTES, &story::RETURN)
                 && hooks.stage_entry(base + READ_PACK_LIST, &READ_PACK_LIST_BYTES, Some(add_packs), None, 0, None)
                 && hooks.stage_call(base + roads::FIND_ROAD_CALL, base + roads::FIND_ROAD, Some(roads::hide_new_tiles), None, 0, None, false)
+                && hooks.stage_call(base + graph::TAKE_CALL, base + graph::TAKE, Some(graph::extend), None, 0, None, false)
+                && hooks.stage_call(base + junctions::COPY_CALL, base + junctions::COPY, None, Some(junctions::add), 0, None, false)
+                && hooks.stage_call(base + navmesh::FILL_CALL, base + navmesh::FILL, None, Some(navmesh::add), 0, None, false)
                 && hooks.stage_call(base + water::PREPARE_CALL, base + water::PREPARE, Some(water::change), None, 0, None, false)
                 && hooks.stage_call(
                     base + story::CHOOSE_SCRIPT_CALL, base + story::CHOOSE_SCRIPT, None, Some(story::choose_ours), 0, None, false,

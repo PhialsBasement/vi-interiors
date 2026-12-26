@@ -3,6 +3,7 @@
 //!
 //! The game picks the main script by name (sub_1429DE7A0) once the level and its packs are loaded. If ours is not there, the game's stays.
 
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use pengvin_mod::hooks::Regs;
@@ -35,13 +36,11 @@ const NAME_BUCKETS: usize = 0x90;
 const NAME_BUCKET_COUNT: usize = 0x98;
 const NO_ENTRY: u32 = u32::MAX;
 const SLOT_MASK: u32 = 0x3F_FFFF;
-/// Its slots, which start with the loaded program, and how far apart they are.
-const SLOTS: usize = 0x38;
-const SLOT_STRIDE: usize = 0x40;
-/// The libraries that must be loaded before each slot's script: how many slots have a list, and the lists, {count, names}.
+/// The libraries that must be loaded before each slot's script: how many slots have a list, and the lists, {count, pointer to the names}.
 const NEEDS_COUNT: usize = 0xBC;
 const NEEDS: usize = 0xC0;
 const NEEDS_STRIDE: usize = 16;
+const NEEDS_NAMES: usize = 8;
 
 /// `(slot, names)`: writes such a list; the game does it as it reads a script archive. It copies the names.
 const SET_NEEDS: usize = 0x29E_7CA0;
@@ -53,8 +52,8 @@ struct Names {
     count: u16,
 }
 
-/// The libraries that vicecity.scr imports, with those that they import: shared, native, headerdata, WorldEvents, scriptbase.
-const LIBRARIES: [u32; 5] = [0x08D1_7348, 0x4839_1B87, 0xB6CB_0CEB, 0xBAB1_B2FB, 0xE435_BF6C];
+/// The libraries of our script, as the game read them from its archive at the first start.
+static LIBRARIES: OnceLock<Vec<u32>> = OnceLock::new();
 
 /// The game's script threads: pointers to them, and how many there are.
 const THREADS: usize = 0x9DF_7858;
@@ -111,39 +110,44 @@ unsafe fn slot_of(base: usize, name: u32) -> Option<usize> {
     None
 }
 
-unsafe fn is_loaded(base: usize, name: u32) -> bool {
-    let store = base + SCRIPT_STORE;
-    // SAFETY: a slot of the store, laid out as sub_144DA24A0 finds it.
-    unsafe { slot_of(base, name).is_some_and(|slot| pointer(pointer(store + SLOTS) + slot * word(store + SLOT_STRIDE) as usize) != 0) }
-}
-
-/// How many libraries the game would load before the script in a slot.
-unsafe fn needs_listed(base: usize, slot: usize) -> u32 {
+/// The libraries that the game would load before the script in a slot.
+unsafe fn listed_needs(base: usize, slot: usize) -> Vec<u32> {
     let store = base + SCRIPT_STORE;
     // SAFETY: the lists as sub_142994B10 reads them.
     unsafe {
         if slot >= word(store + NEEDS_COUNT) as usize {
-            return 0;
+            return Vec::new();
         }
-        word(pointer(store + NEEDS) + slot * NEEDS_STRIDE)
+        let list = pointer(store + NEEDS) + slot * NEEDS_STRIDE;
+        let names = pointer(list + NEEDS_NAMES);
+        if names == 0 {
+            return Vec::new();
+        }
+        (0..word(list) as usize).map(|k| word(names + 4 * k)).collect()
     }
 }
 
-/// Makes the game load the libraries first: without them it crashes as it links the script (sub_143E09470).
-unsafe fn list_needs(host: &Host, slot: usize) {
+/// Puts the list back that the game loses at New Game: without its libraries it crashes as it links the script (sub_143E09470).
+/// Says whether there is a list.
+unsafe fn restore_needs(host: &Host, slot: usize) -> bool {
     let base = host.title_base();
     // SAFETY: the store exists; the signature of the title function at this address in 1.0.2.1.
     unsafe {
-        let listed = needs_listed(base, slot);
-        let loaded = LIBRARIES.iter().filter(|&&library| is_loaded(base, library)).count();
-        let wanted = LIBRARIES.len();
-        host.log(LogLevel::Info, &format!("story: {listed} of {wanted} libraries were listed for {NAME}, {loaded} are loaded"));
-        if listed as usize >= wanted {
-            return;
+        let listed = listed_needs(base, slot);
+        if !listed.is_empty() {
+            host.log(LogLevel::Info, &format!("story: the game lists {} libraries for {NAME}", listed.len()));
+            LIBRARIES.get_or_init(|| listed);
+            return true;
         }
+        let Some(first) = LIBRARIES.get() else {
+            host.log(LogLevel::Error, &format!("story: no libraries are known for {NAME}, so it can't run"));
+            return false;
+        };
         let set_needs: SetNeeds = std::mem::transmute(base + SET_NEEDS);
-        set_needs(slot as u32, &Names { first: LIBRARIES.as_ptr(), count: LIBRARIES.len() as u16 });
-        host.log(LogLevel::Info, &format!("story: now {} are", needs_listed(base, slot)));
+        set_needs(slot as u32, &Names { first: first.as_ptr(), count: first.len() as u16 });
+        let now = listed_needs(base, slot);
+        host.log(LogLevel::Info, &format!("story: the game lost the libraries of {NAME}; put back {} of {}", now.len(), first.len()));
+        now == *first
     }
 }
 
@@ -160,7 +164,9 @@ pub unsafe extern "C" fn choose_ours(_user: usize, _regs: *mut Regs) {
     // SAFETY: the script store exists: the caller looks the main script up in it next.
     let Some(slot) = (unsafe { slot_of(base, ours) }) else { return };
     // SAFETY: as above, before the game asks for the script.
-    unsafe { list_needs(host, slot) };
+    if !unsafe { restore_needs(host, slot) } {
+        return;
+    }
     // SAFETY: as above.
     unsafe { *main_script = ours };
     host.log(LogLevel::Info, &format!("story: {NAME} is the main script"));

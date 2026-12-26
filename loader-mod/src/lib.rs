@@ -171,7 +171,7 @@ impl NativeMod for AddonPacks {
             host.log(LogLevel::Warn, &problem);
         }
         let mut paths: Vec<CString> = interiors.iter().map(Interior::path).collect();
-        paths.extend([story::NAME, story::MAP].map(pack_path));
+        paths.extend([story::NAME, story::MAP, story::SCENES].map(pack_path));
         let _ = PACK_PATHS.set(paths);
         match water::read(host.mod_dir()) {
             Ok(Some(water)) => water::keep(water),

@@ -15,6 +15,8 @@ use crate::HOST;
 pub const NAME: &str = "vicecity";
 /// The pack with the world that the story is set in.
 pub const MAP: &str = "vicecity_map";
+/// The pack with the story's cutscenes: their movements, sound, subtitles and sets.
+pub const SCENES: &str = "vicecity_scenes";
 
 /// Kills the player every five seconds after a minute outside of Leonida, and sinks boats and drops planes there (sub_1428537D0): Vice City
 /// stands outside. It is left as it starts, before it takes its lock.

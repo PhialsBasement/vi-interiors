@@ -11,6 +11,7 @@
 //! - With a `water.json`, the sea keeps clear of a land that a pack adds ([`water`]).
 //! - Cars can drive on roads that a pack adds ([`roads`]), with a `junctions.json` its traffic lights work ([`junctions`]), and
 //!   with a `graph.json` the police find their way there ([`graph`]).
+//! - With a `minimap.json`, the map and the minimap show land that a pack adds ([`minimap`]).
 //! - With a `navmesh.json`, people can walk on land that a pack adds ([`navmesh`]).
 //! - With the story pack in the game's `pack` folder, story mode starts that pack's script instead of the game's ([`story`]).
 //!
@@ -28,6 +29,7 @@ mod files;
 mod graph;
 mod interior;
 mod junctions;
+mod minimap;
 mod navmesh;
 mod roads;
 mod story;
@@ -183,7 +185,7 @@ impl NativeMod for AddonPacks {
             Ok(None) => {}
             Err(problem) => host.log(LogLevel::Warn, &problem),
         }
-        for problem in [graph::read(host.mod_dir()), navmesh::read(host.mod_dir())].into_iter().filter_map(Result::err) {
+        for problem in [graph::read(host.mod_dir()), navmesh::read(host.mod_dir()), minimap::read(host.mod_dir())].into_iter().filter_map(Result::err) {
             host.log(LogLevel::Warn, &problem);
         }
         let (base, hooks) = (host.title_base(), host.hooks());
@@ -198,6 +200,12 @@ impl NativeMod for AddonPacks {
                 && hooks.stage_call(base + graph::TAKE_CALL, base + graph::TAKE, Some(graph::extend), None, 0, None, false)
                 && hooks.stage_call(base + junctions::COPY_CALL, base + junctions::COPY, None, Some(junctions::add), 0, None, false)
                 && hooks.stage_call(base + navmesh::FILL_CALL, base + navmesh::FILL, None, Some(navmesh::add), 0, None, false)
+                && (!minimap::is_wanted() || hooks.stage_patch(base + minimap::GPS_EDGE, &minimap::GPS_EDGE_BYTES, &minimap::NO_EDGE))
+                && hooks.stage_call(base + minimap::PREPARE_CALL, base + minimap::PREPARE, Some(minimap::change), None, 0, None, false)
+                && hooks.stage_call(
+                    base + minimap::READ_BUILDINGS_CALL, base + minimap::READ_BUILDINGS, Some(minimap::before_buildings), Some(minimap::after_buildings), 0, None, false,
+                )
+                && hooks.stage_call(base + minimap::OPEN_CALL, base + minimap::OPEN, Some(minimap::before_open), None, 0, None, false)
                 && hooks.stage_call(base + water::PREPARE_CALL, base + water::PREPARE, Some(water::change), None, 0, None, false)
                 && hooks.stage_call(
                     base + story::CHOOSE_SCRIPT_CALL, base + story::CHOOSE_SCRIPT, None, Some(story::choose_ours), 0, None, false,

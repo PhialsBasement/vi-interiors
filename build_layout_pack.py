@@ -293,6 +293,10 @@ def crossing_blocks(resource, size):
     return [block for block in resource.blocks if 0 < block['pos'] < tail < block['pos'] + block['size']]
 
 
+# In a file's header: how much of it the game keeps after loading, in 4 KiB pages, 0 for all. It gives the memory of the rest away.
+USED_PAGES = 0x4E
+
+
 class BlockWriter:
     """Adds data to the blocks of a parsed resource. A changed block moves to the file's end."""
 
@@ -343,8 +347,9 @@ class BlockWriter:
         for number, data in self.changed.items():
             struct.pack_into('<IQ', out, table + (number - 1) * BLOCK_DEF + 4, len(data), VIRTUAL_BASE + len(out))
             out += data + bytes(pack.align(len(data)) - len(data))
-        if crossing_blocks(ParsedResource(bytes(out), system_size=len(out)), len(out)):
-            out += bytes(-len(out) % pack.PAGE)               # without a tail there is nothing to cross into
+        if len(out) > pack.PAGE:
+            out += bytes(-len(out) % pack.PAGE)               # a tail would be a second piece, which the file may have no room to note
+        struct.pack_into('<H', out, USED_PAGES, 0)
         root = self.resource.root_block()
         offsets = field_offsets(self.resource.structs[root['type']])
         for field, (reference, count) in root_lists.items():
